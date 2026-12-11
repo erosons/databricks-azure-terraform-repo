@@ -1,0 +1,37 @@
+name: terraform-init
+description: Install Terraform and initialise one stack/target against the remote backend (via scripts/tf.sh).
+
+inputs:
+  stack:
+    description: foundation | workspace | account
+    required: true
+  target:
+    description: Environment (sbx..prd) or region for the account stack
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: "1.9.8"
+        terraform_wrapper: false
+
+    - name: Validate inputs
+      shell: bash
+      env:
+        STACK: ${{ inputs.stack }}
+        TARGET: ${{ inputs.target }}
+      run: |
+        case "$STACK" in
+          foundation|workspace) [[ "$TARGET" =~ ^(sbx|dev|qa|uat|prd)$ ]] ;;
+          account)              [[ "$TARGET" =~ ^[a-z0-9]+$ ]] ;;
+          *)                    false ;;
+        esac || { echo "::error::Invalid stack/target: $STACK/$TARGET"; exit 1; }
+
+    - name: terraform init
+      shell: bash
+      env:
+        STACK: ${{ inputs.stack }}
+        TARGET: ${{ inputs.target }}
+      run: scripts/tf.sh "$STACK" "$TARGET" init -no-color

@@ -1,0 +1,100 @@
+name: drift
+
+# Daily refresh-only plan for every state. Detects changes made outside Terraform
+# to resources Terraform manages. Never applies. Resources created outside
+# Terraform are covered by unmanaged-scan.yml.
+
+on:
+  schedule:
+    - cron: "17 11 * * *" # daily, off the top of the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_IN_AUTOMATION: "1"
+  ARM_USE_OIDC: "true"
+  DATABRICKS_AUTH_TYPE: github-oidc-azure
+
+jobs:
+  drift:
+    name: drift ${{ matrix.stack }}/${{ matrix.target }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { stack: foundation, target: sbx, env: sbx-plan }
+          - { stack: foundation, target: dev, env: dev-plan }
+          - { stack: foundation, target: qa, env: qa-plan }
+          - { stack: foundation, target: uat, env: uat-plan }
+          - { stack: foundation, target: prd, env: prd-plan }
+          - { stack: workspace, target: sbx, env: sbx-plan }
+          - { stack: workspace, target: dev, env: dev-plan }
+          - { stack: workspace, target: qa, env: qa-plan }
+          - { stack: workspace, target: uat, env: uat-plan }
+          - { stack: workspace, target: prd, env: prd-plan }
+          - { stack: account, target: eastus2, env: account-plan }
+    environment: ${{ matrix.env }}
+    concurrency:
+      group: terraform-${{ matrix.stack }}-${{ matrix.target }}
+      cancel-in-progress: false
+    env:
+      STACK: ${{ matrix.stack }}
+      TARGET: ${{ matrix.target }}
+      DRIFT_ENABLED: ${{ vars.DRIFT_ENABLED }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      TF_STATE_RESOURCE_GROUP: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+      TF_STATE_STORAGE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+      TF_STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+      TF_VAR_databricks_account_id: ${{ vars.DATABRICKS_ACCOUNT_ID }}
+    steps:
+      - name: Check whether drift detection is enabled
+        id: gate
+        run: |
+          if [[ "$DRIFT_ENABLED" != "true" ]]; then
+            echo "Drift detection disabled for ${{ matrix.env }} (set DRIFT_ENABLED=true)." >> "$GITHUB_STEP_SUMMARY"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.enabled == 'true'
+
+      - uses: ./.github/actions/terraform-init
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          stack: ${{ matrix.stack }}
+          target: ${{ matrix.target }}
+
+      - name: Require existing state
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          # An empty state is not a drift baseline; fail loudly instead of reporting "no drift".
+          if ! terraform -chdir="stacks/$STACK" state list 2>/dev/null | grep -q .; then
+            echo "::error::State for $STACK/$TARGET is empty or unreadable"
+            exit 1
+          fi
+
+      - name: Refresh-only plan
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          set +e
+          scripts/tf.sh "$STACK" "$TARGET" plan -refresh-only -out=drift.tfplan -detailed-exitcode -lock-timeout=5m -no-color > plan.log 2>&1
+          rc=$?
+          set -e
+          case $rc in
+            0) echo "No drift in $STACK/$TARGET." >> "$GITHUB_STEP_SUMMARY" ;;
+            2) { echo "### Drift: $STACK / $TARGET"; scripts/plan-report.sh "$STACK" drift.tfplan drift; } >> "$GITHUB_STEP_SUMMARY"
+               echo "::warning::Drift detected in $STACK/$TARGET"
+               exit 1 ;;
+            *) grep -E '^(Error|│)' plan.log | head -n 40 || true
+               echo "::error::Drift check failed (auth, state or provider error)"
+               exit 1 ;;
+          esac

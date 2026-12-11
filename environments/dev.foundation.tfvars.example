@@ -1,4 +1,0 @@
-environment = "dev"
-prefix = "gwd"
-location = "eastus2"
-allow_public_reference = true

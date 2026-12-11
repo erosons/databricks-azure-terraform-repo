@@ -1,0 +1,18 @@
+# Checkov findings accepted on purpose. Each entry needs a reason; remove an entry
+# once the roadmap item in README.md that covers it is done.
+compact: true
+quiet: true
+skip-check:
+  # Public endpoint is enabled but network_rules default to Deny (subnets + access connector only).
+  - CKV_AZURE_59
+  # ZRS is the default; GRS/GZRS is a per-environment choice (storage_replication_type).
+  - CKV_AZURE_206
+  # No queues are used on the lake account.
+  - CKV_AZURE_33
+  # Roadmap: private endpoints for storage and workspace (Private Link).
+  - CKV2_AZURE_33
+  # Roadmap: customer-managed keys for storage and workspace.
+  - CKV2_AZURE_1
+  - CKV2_AZURE_48
+  # Roadmap: diagnostic settings to Log Analytics.
+  - CKV2_AZURE_21
