@@ -1,0 +1,96 @@
+name: Terraform drift detection
+on:
+  schedule:
+    - cron: '0 12 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  drift:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { environment: sbx, stack: foundation }
+          - { environment: dev, stack: foundation }
+          - { environment: qa, stack: foundation }
+          - { environment: uat, stack: foundation }
+          - { environment: prd, stack: foundation }
+          - { environment: sbx, stack: workspace }
+          - { environment: dev, stack: workspace }
+          - { environment: qa, stack: workspace }
+          - { environment: uat, stack: workspace }
+          - { environment: prd, stack: workspace }
+          - { environment: account, stack: account }
+    environment: ${{ matrix.environment }}
+    concurrency:
+      group: terraform-${{ matrix.environment }}-${{ matrix.stack }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: stacks/${{ matrix.stack }}
+    env:
+      ARM_CLIENT_ID: ${{ secrets.ARM_CLIENT_ID }}
+      ARM_CLIENT_SECRET: ${{ secrets.ARM_CLIENT_SECRET }}
+      ARM_TENANT_ID: ${{ secrets.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+      ARM_USE_AZUREAD: 'true'
+      STATE_RG: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+      STATE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+      STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+      STATE_KEY: ${{ vars[format('TF_STATE_KEY_{0}', matrix.stack)] }}
+      TF_INPUT_JSON: ${{ secrets[format('TF_INPUT_JSON_{0}', matrix.stack)] }}
+      DRIFT_ENABLED: ${{ vars.DRIFT_ENABLED }}
+      TF_IN_AUTOMATION: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Check drift configuration
+        id: config
+        shell: bash
+        run: |
+          if [[ "$DRIFT_ENABLED" != "true" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Drift check not enabled for this environment." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for name in ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_TENANT_ID ARM_SUBSCRIPTION_ID STATE_RG STATE_ACCOUNT STATE_CONTAINER STATE_KEY TF_INPUT_JSON; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing configuration: $name"
+              exit 1
+            fi
+          done
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+      - name: Initialize existing backend
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          terraform init -input=false -backend-config="resource_group_name=$STATE_RG" -backend-config="storage_account_name=$STATE_ACCOUNT" -backend-config="container_name=$STATE_CONTAINER" -backend-config="key=$STATE_KEY" -backend-config="use_azuread_auth=true"
+      - name: Detect drift without applying
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          umask 077
+          inputs=$(mktemp)
+          log=$(mktemp)
+          trap 'rm -f "$inputs" "$log"' EXIT
+          printf '%s' "$TF_INPUT_JSON" > "$inputs"
+          mv "$inputs" "$inputs.tfvars.json"
+          inputs="$inputs.tfvars.json"
+          # Fail if state is absent; an empty state is not a drift baseline.
+          if ! terraform state pull > "$log" 2>&1 || ! jq -e '.resources | length > 0' "$log" >/dev/null 2>&1; then
+            echo "::error::Existing nonempty state required"
+            exit 1
+          fi
+          set +e
+          terraform plan -refresh-only -detailed-exitcode -input=false -lock-timeout=5m -no-color -var-file="$inputs" > "$log" 2>&1
+          result=$?
+          set -e
+          case "$result" in
+            0) echo "No remote drift detected." >> "$GITHUB_STEP_SUMMARY" ;;
+            2) echo "::warning::Remote infrastructure drift detected"; echo "Drift detected. Review securely; no changes applied." >> "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            *) echo "::error::Drift plan failed; investigate authentication, state or provider configuration"; exit 1 ;;
+          esac
