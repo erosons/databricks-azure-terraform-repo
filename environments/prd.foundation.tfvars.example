@@ -1,0 +1,4 @@
+environment = "prd"
+prefix = "gwd"
+location = "eastus2"
+allow_public_reference = false
