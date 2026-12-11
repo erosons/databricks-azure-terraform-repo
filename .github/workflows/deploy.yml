@@ -1,0 +1,117 @@
+name: deploy
+
+# Manual, gated deployment of one stack/target.
+#   plan job  -> GitHub environment "<target>-plan" (no reviewers; read/plan identity)
+#   apply job -> GitHub environment "<target>"      (required reviewers; deploy identity)
+# The apply job re-plans and refuses to apply if the set of changes differs from
+# the approved plan. No plan files or raw plan output are published.
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Stack
+        type: choice
+        options: [foundation, account, workspace]
+      target:
+        description: Environment (sbx, dev, qa, uat, prd) or region for the account stack (e.g. eastus2)
+        type: string
+        required: true
+      apply:
+        description: Apply after approval (unticked = plan only)
+        type: boolean
+        default: false
+
+concurrency:
+  group: terraform-${{ inputs.stack }}-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # OIDC to Entra ID; no client secrets
+
+env:
+  STACK: ${{ inputs.stack }}
+  TARGET: ${{ inputs.target }}
+  TF_IN_AUTOMATION: "1"
+  ARM_USE_OIDC: "true"
+  DATABRICKS_AUTH_TYPE: github-oidc-azure
+
+jobs:
+  plan:
+    name: plan ${{ inputs.stack }}/${{ inputs.target }}
+    runs-on: ubuntu-latest
+    environment: ${{ format('{0}-plan', inputs.stack == 'account' && 'account' || inputs.target) }}
+    env:
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      TF_STATE_RESOURCE_GROUP: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+      TF_STATE_STORAGE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+      TF_STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+      TF_VAR_databricks_account_id: ${{ vars.DATABRICKS_ACCOUNT_ID }}
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/terraform-init
+        with:
+          stack: ${{ inputs.stack }}
+          target: ${{ inputs.target }}
+
+      - name: terraform plan
+        id: plan
+        run: |
+          set +e
+          scripts/tf.sh "$STACK" "$TARGET" plan -out=tfplan -detailed-exitcode -lock-timeout=5m -no-color > plan.log 2>&1
+          rc=$?
+          set -e
+          if [[ $rc -eq 1 ]]; then
+            grep -E '^(Error|│)' plan.log | head -n 40 || true
+            echo "::error::terraform plan failed"
+            exit 1
+          fi
+          echo "changes=$([[ $rc -eq 2 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$(scripts/plan-report.sh "$STACK" tfplan fingerprint)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan: $STACK / $TARGET"
+            scripts/plan-report.sh "$STACK" tfplan summary
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: apply ${{ inputs.stack }}/${{ inputs.target }}
+    needs: plan
+    if: inputs.apply && needs.plan.outputs.changes == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.stack == 'account' && 'account' || inputs.target }}
+    env:
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      TF_STATE_RESOURCE_GROUP: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+      TF_STATE_STORAGE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+      TF_STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+      TF_VAR_databricks_account_id: ${{ vars.DATABRICKS_ACCOUNT_ID }}
+      APPROVED_FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/terraform-init
+        with:
+          stack: ${{ inputs.stack }}
+          target: ${{ inputs.target }}
+
+      - name: Re-plan and verify against the approved plan
+        run: |
+          scripts/tf.sh "$STACK" "$TARGET" plan -out=tfplan -lock-timeout=5m -no-color > plan.log 2>&1 \
+            || { grep -E '^(Error|│)' plan.log | head -n 40; exit 1; }
+          current=$(scripts/plan-report.sh "$STACK" tfplan fingerprint)
+          if [[ "$current" != "$APPROVED_FINGERPRINT" ]]; then
+            echo "::error::Infrastructure or code changed since the approved plan. Re-run the workflow."
+            exit 1
+          fi
+
+      - name: terraform apply
+        run: scripts/tf.sh "$STACK" "$TARGET" apply -lock-timeout=5m -no-color tfplan

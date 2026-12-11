@@ -1,6 +1,23 @@
+# Terraform working files
 **/.terraform/*
-*.tfstate*
+*.tfstate
+*.tfstate.*
 *.tfplan
-*.tfvars
-!*.tfvars.example
+tfplan
 crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.auto.tfvars
+*.auto.tfvars.json
+
+# Commit .terraform.lock.hcl and environments/**/*.tfvars (they hold no secrets).
+
+# Local tooling
+.env
+.venv/
+__pycache__/
+plan.log
+report.md

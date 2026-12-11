@@ -1,0 +1,76 @@
+name: unmanaged-scan
+
+# Weekly read-only scan for Databricks objects created outside Terraform
+# (e.g. in the UI). Compares the live workspace with the workspace stack's state.
+
+on:
+  schedule:
+    - cron: "41 12 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_IN_AUTOMATION: "1"
+  ARM_USE_OIDC: "true"
+  DATABRICKS_AUTH_TYPE: github-oidc-azure
+  PREFIX: gwd # keep in sync with environments/*/workspace.tfvars
+
+jobs:
+  scan:
+    name: scan ${{ matrix.target }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [sbx, dev, qa, uat, prd]
+    environment: ${{ matrix.target }}-plan
+    env:
+      TARGET: ${{ matrix.target }}
+      DRIFT_ENABLED: ${{ vars.DRIFT_ENABLED }}
+      ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+      TF_STATE_RESOURCE_GROUP: ${{ vars.TF_STATE_RESOURCE_GROUP }}
+      TF_STATE_STORAGE_ACCOUNT: ${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+      TF_STATE_CONTAINER: ${{ vars.TF_STATE_CONTAINER }}
+    steps:
+      - name: Check whether monitoring is enabled
+        id: gate
+        run: echo "enabled=$([[ "$DRIFT_ENABLED" == "true" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.enabled == 'true'
+
+      - uses: ./.github/actions/terraform-init
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          stack: workspace
+          target: ${{ matrix.target }}
+
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Collect managed IDs and workspace address
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          umask 077
+          terraform -chdir=stacks/workspace show -json \
+            | jq -r '.. | .resources? // empty | .[] | select(.mode == "managed") | .values.id // empty' \
+            | sort -u > "$RUNNER_TEMP/managed_ids.txt"
+          echo "DATABRICKS_HOST=$(terraform -chdir=stacks/workspace output -raw workspace_url)" >> "$GITHUB_ENV"
+          echo "DATABRICKS_AZURE_RESOURCE_ID=$(terraform -chdir=stacks/workspace output -raw workspace_resource_id)" >> "$GITHUB_ENV"
+
+      - name: Scan workspace
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          pip install -q -r discovery/requirements.txt
+          python discovery/find_unmanaged.py --managed-ids "$RUNNER_TEMP/managed_ids.txt" --prefix "$PREFIX" | tee report.md >> "$GITHUB_STEP_SUMMARY"
+          if grep -q "not in Terraform state" report.md; then
+            echo "::warning::Unmanaged Databricks objects found in $TARGET. See the job summary."
+          fi
