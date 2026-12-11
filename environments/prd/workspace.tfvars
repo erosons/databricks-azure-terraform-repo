@@ -18,8 +18,8 @@ unity_catalog = {
       grants = {
         "grp-dbx-engineers" = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
         "grp-dbx-analysts"  = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
-      # Production writes come from the workload service principal, not from people:
-      # "<workload-sp-application-id>" = ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE", "READ_VOLUME", "WRITE_VOLUME"]
+        # Production writes come from the workload service principal, not from people:
+        # "<workload-sp-application-id>" = ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE", "READ_VOLUME", "WRITE_VOLUME"]
       }
       schemas = {
         bronze = {
