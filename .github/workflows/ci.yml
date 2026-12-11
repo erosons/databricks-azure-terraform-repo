@@ -33,7 +33,8 @@ jobs:
           - modules/azure-storage
           - modules/azure-access-connector
           - modules/azure-databricks-workspace
-          - modules/databricks-unity-catalog
+          - modules/databricks-uc-storage
+          - modules/databricks-uc-catalog
           - modules/databricks-cluster-policy
           - modules/databricks-sql-warehouse
     steps:

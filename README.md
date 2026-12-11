@@ -19,7 +19,7 @@ Terraform for Azure Databricks across five environments (`sbx`, `dev`, `qa`, `ua
                                      │ (metastore must be assigned first)
                       ┌──────────────▼───────────────┐
   per environment     │ stacks/workspace             │  Unity Catalog (credential, external
-  <env>/workspace     │                              │  locations, catalog, schemas, grants),
+  <env>/workspace     │                              │  locations, catalogs → schemas → volumes),
                       └──────────────────────────────┘  cluster policies, SQL warehouses
 ```
 
@@ -34,7 +34,8 @@ Each box is a separate state, so a mistake in one workspace can't touch another 
 │   ├── azure-storage/                # ADLS Gen2, identity-only, firewalled
 │   ├── azure-access-connector/       # access connector + user-assigned identity
 │   ├── azure-databricks-workspace/   # VNet-injected, no-public-IP workspace
-│   ├── databricks-unity-catalog/     # credential, external locations, catalog, schemas, grants
+│   ├── databricks-uc-storage/        # storage credential + external locations (once per workspace)
+│   ├── databricks-uc-catalog/        # one catalog: schemas, managed/external volumes, owners, grants
 │   ├── databricks-cluster-policy/    # policy + CAN_USE permissions
 │   └── databricks-sql-warehouse/     # warehouse + permissions
 ├── stacks/                           # root modules: providers, backend, wiring
@@ -85,6 +86,39 @@ scripts/tf.sh foundation sbx init
 scripts/tf.sh foundation sbx plan -out=tfplan
 scripts/tf.sh foundation sbx apply tfplan
 ```
+
+## Unity Catalog hierarchy
+
+Each workspace declares its Unity Catalog objects as one nested value in `environments/<env>/workspace.tfvars`:
+
+```
+metastore (account stack, one per region)
+└── catalog      gwd_<env>_<key>        root: abfss://managed@<lake>/<key>/
+    └── schema   <catalog>.<schema>
+        └── volume  MANAGED   location chosen by Unity Catalog under the catalog root
+                    EXTERNAL  abfss://external@<lake>/<key>/<schema>/<volume>/  (or a custom path)
+```
+
+```hcl
+unity_catalog = {
+  metastore_id = null # optional check; defaults to the account stack's output
+  catalogs = {
+    sales = {
+      grants  = { "grp-dbx-analysts" = ["USE_CATALOG", "USE_SCHEMA", "SELECT"] }
+      schemas = {
+        bronze = {
+          volumes = {
+            landing     = { type = "EXTERNAL" }
+            checkpoints = { type = "MANAGED" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Owners fall back from volume to schema to catalog to `securable_owner`. Grants at every level are authoritative. Before creating anything, the plan checks that the workspace is attached to the expected metastore.
 
 ## Security defaults
 

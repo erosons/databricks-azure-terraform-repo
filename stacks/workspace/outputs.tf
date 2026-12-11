@@ -8,9 +8,20 @@ output "workspace_resource_id" {
   value       = local.foundation.workspace.resource_id
 }
 
-output "catalog_name" {
-  description = "Environment catalog."
-  value       = module.unity_catalog.catalog_name
+output "metastore_id" {
+  description = "Metastore the workspace is attached to."
+  value       = data.databricks_current_metastore.this.id
+}
+
+output "unity_catalog" {
+  description = "Created hierarchy: catalog key => { name, schemas, volumes }."
+  value = {
+    for k, c in module.uc_catalog : k => {
+      name    = c.name
+      schemas = c.schemas
+      volumes = c.volumes
+    }
+  }
 }
 
 output "cluster_policy_ids" {

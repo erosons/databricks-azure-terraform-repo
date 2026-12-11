@@ -24,35 +24,60 @@ variable "state_backend" {
 
 # ------------------------------------------------------------- Unity Catalog
 
-variable "catalog_name" {
-  description = "Catalog name. Defaults to <prefix>_<environment>."
-  type        = string
-  default     = null
-}
-
 variable "securable_owner" {
-  description = "Owner group for the catalog, schemas, credential and external locations. The deploying identity must be a member."
+  description = "Default owner group for every Unity Catalog object (credential, locations, catalogs, schemas, volumes). The deploying identity must be a member."
   type        = string
   default     = null
 }
 
-variable "schemas" {
-  description = "Schemas in the environment catalog, with optional per-schema grants."
-  type = map(object({
-    comment = optional(string, "Managed by Terraform.")
-    grants  = optional(map(list(string)), {})
-  }))
-  default = {
-    bronze = {}
-    silver = {}
-    gold   = {}
-  }
-}
+variable "unity_catalog" {
+  description = <<-EOT
+    Unity Catalog hierarchy for this workspace: metastore -> catalogs -> schemas -> volumes.
 
-variable "catalog_grants" {
-  description = "Catalog grants: group => privileges. Authoritative."
-  type        = map(list(string))
-  default     = {}
+      metastore_id  Optional safety check. The plan fails if the workspace is attached to a
+                    different metastore. When null, the account stack's metastore_id output is
+                    used; if that is unavailable, the check is skipped.
+      catalogs.<key>
+        name          Optional full name override. Default: <prefix>_<environment>_<key>.
+        managed_path  Folder under the managed location used as the catalog root. Default: <key>.
+                      Set "" to use the container root (legacy single-catalog layout).
+        owner, comment, grants
+        schemas.<name>
+          owner, comment, grants
+          volumes.<name>
+            type    MANAGED (default) or EXTERNAL
+            path    EXTERNAL only, relative to external/<catalog key>/. Default: <schema>/<volume>
+            owner, comment, grants (e.g. READ_VOLUME, WRITE_VOLUME)
+
+    Owners fall back volume -> schema -> catalog -> securable_owner.
+  EOT
+  type = object({
+    metastore_id = optional(string)
+    catalogs = map(object({
+      name         = optional(string)
+      managed_path = optional(string)
+      comment      = optional(string, "Managed by Terraform.")
+      owner        = optional(string)
+      grants       = optional(map(list(string)), {})
+      schemas = optional(map(object({
+        comment = optional(string, "Managed by Terraform.")
+        owner   = optional(string)
+        grants  = optional(map(list(string)), {})
+        volumes = optional(map(object({
+          type    = optional(string, "MANAGED")
+          comment = optional(string, "Managed by Terraform.")
+          owner   = optional(string)
+          path    = optional(string)
+          grants  = optional(map(list(string)), {})
+        })), {})
+      })), {})
+    }))
+  })
+
+  validation {
+    condition     = alltrue([for k in keys(var.unity_catalog.catalogs) : can(regex("^[a-z][a-z0-9_]*$", k))])
+    error_message = "Catalog keys must be lowercase letters, digits and underscores."
+  }
 }
 
 variable "external_location_grants" {

@@ -5,17 +5,60 @@ prefix      = "gwd"
 # The deploying identity must be a member of securable_owner.
 securable_owner = "grp-dbx-prd-admins"
 
-schemas = {
-  bronze = { comment = "Raw ingested data." }
-  silver = { comment = "Cleaned and conformed data." }
-  gold   = { comment = "Business-level aggregates." }
-}
+# Unity Catalog hierarchy: metastore -> catalogs -> schemas -> volumes.
+# Catalog names become gwd_prd_<key> (unique across the shared metastore).
+unity_catalog = {
+  # Optional check: the plan fails if this workspace is attached to another metastore.
+  # Leave null to use the account stack's metastore_id output.
+  metastore_id = null
 
-catalog_grants = {
-  "grp-dbx-engineers" = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
-  "grp-dbx-analysts"  = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
-  # Production writes come from the workload service principal, not from people:
-  # "<workload-sp-application-id>" = ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE"]
+  catalogs = {
+    sales = {
+      comment = "Sales domain."
+      grants = {
+        "grp-dbx-engineers" = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
+        "grp-dbx-analysts"  = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
+      # Production writes come from the workload service principal, not from people:
+      # "<workload-sp-application-id>" = ["USE_CATALOG", "USE_SCHEMA", "SELECT", "MODIFY", "CREATE_TABLE", "READ_VOLUME", "WRITE_VOLUME"]
+      }
+      schemas = {
+        bronze = {
+          comment = "Raw ingested data."
+          volumes = {
+            # External: files land at abfss://external@<lake>/sales/bronze/landing/
+            landing = {
+              type    = "EXTERNAL"
+              comment = "Inbound files from source systems."
+              grants  = { "grp-dbx-engineers" = ["READ_VOLUME"] }
+            }
+            # Managed: Unity Catalog chooses the location under managed/sales/
+            checkpoints = {
+              type    = "MANAGED"
+              comment = "Streaming checkpoints."
+            }
+          }
+        }
+        silver = { comment = "Cleaned and conformed data." }
+        gold   = { comment = "Business-level aggregates." }
+      }
+    }
+
+    finance = {
+      comment = "Finance domain."
+      grants = {
+        "grp-dbx-engineers" = ["USE_CATALOG", "USE_SCHEMA", "SELECT"]
+      }
+      schemas = {
+        raw = {
+          volumes = {
+            # Custom external path: abfss://external@<lake>/finance/erp/exports/
+            erp_exports = { type = "EXTERNAL", path = "erp/exports" }
+          }
+        }
+        curated = {}
+      }
+    }
+  }
 }
 
 external_location_grants = {
