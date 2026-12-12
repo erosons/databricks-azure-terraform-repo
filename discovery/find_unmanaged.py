@@ -34,7 +34,7 @@ def main() -> int:
     # Unity Catalog objects are metastore-wide: objects named for this repo's other
     # environments are managed in their own state and are not reported here.
     repo_named = re.compile(
-        rf"^(?:{args.prefix}_(?:{ENVIRONMENTS})|(?:sc|el)-{args.prefix}-(?:{ENVIRONMENTS})(?:-.*)?)$"
+        rf"^(?:{args.prefix}_(?:{ENVIRONMENTS})(?:_[a-z0-9_]+)?|(?:sc|el)-{args.prefix}-(?:{ENVIRONMENTS})(?:-.*)?)$"
     )
 
     w = WorkspaceClient()

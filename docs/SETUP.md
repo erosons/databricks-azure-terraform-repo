@@ -29,7 +29,7 @@ Create one app registration per environment and role. Two is the minimum: you ca
 Notes:
 - The plan identities also need **Storage Blob Data Contributor** on the state container if you plan with locking enabled (Terraform takes a lease). Read-only works if you add `-lock=false` to plan runs.
 - Each foundation deploy identity creates a role assignment on the lake, so it needs `Microsoft.Authorization/roleAssignments/write`. Scope **User Access Administrator** to the environment RG, or use a custom role.
-- Both identities must be able to read every foundation state, because the account and workspace stacks read it.
+- Both identities must be able to read every foundation state, because the account and workspace stacks read it. Workspace identities also read `account/<region>.tfstate` for the metastore check.
 
 ### Federated credentials (no secrets)
 

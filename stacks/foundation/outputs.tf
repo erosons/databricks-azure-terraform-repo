@@ -6,6 +6,11 @@ output "environment" {
   value       = var.environment
 }
 
+output "location" {
+  description = "Azure region; used by the workspace stack to find the regional account state."
+  value       = var.location
+}
+
 output "resource_group_name" {
   description = "Environment resource group."
   value       = azurerm_resource_group.this.name
