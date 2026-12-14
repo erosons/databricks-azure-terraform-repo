@@ -2,7 +2,7 @@
 
 ## Deploying a change
 
-1. Change HCL or `environments/*.tfvars` in a branch, open a PR, and wait for `ci` to pass.
+1. Change HCL or `environments/*.tfvars` in a branch. Update the docs in the same branch: run `python scripts/docs/generate_inventory.py`, and edit the affected sections of [ARCHITECTURE.md](ARCHITECTURE.md) (the `platform-docs` skill lists which). Open a PR and wait for `ci` to pass.
 2. Merge to `main`.
 3. Go to **Actions → deploy**, pick the stack and target, tick **apply**, and run it.
 4. Read the plan summary on the run page. An approver on the GitHub environment approves the apply job.
