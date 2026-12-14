@@ -32,9 +32,23 @@ VOLUME_TYPE_DEFAULT = "MANAGED"
 
 # ------------------------------------------------------------------ helpers
 
+def unquote(value):
+    """Normalise parser output: some python-hcl2 builds keep the quotes around
+    string literals ("x"), others strip them. Strip them everywhere, keys included."""
+    if isinstance(value, str):
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            return value[1:-1].replace('\\"', '"')
+        return value
+    if isinstance(value, list):
+        return [unquote(v) for v in value]
+    if isinstance(value, dict):
+        return {unquote(k): unquote(v) for k, v in value.items()}
+    return value
+
+
 def load(path: Path) -> dict:
     with path.open(encoding="utf-8") as fh:
-        return hcl2.load(fh)
+        return unquote(hcl2.load(fh))
 
 
 def top(doc: dict, key: str, default=None):
